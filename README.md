@@ -245,7 +245,7 @@ private:
 ## Building locally
 
 Run `bash scripts/install.sh` to configure, build, test, package, and install.
-Depends on sc-core, sc-geometry (the shapes), sc-web (reading SVG as XML, on libxml2), fontconfig, FreeType and HarfBuzz.
+Depends on sc-core, sc-geometry (the shapes), sc-xml (reading SVG as XML, on libxml2), fontconfig, FreeType and HarfBuzz.
 
 ## Usage
 

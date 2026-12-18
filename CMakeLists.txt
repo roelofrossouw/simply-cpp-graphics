@@ -10,8 +10,8 @@ message(STATUS "SimplyCPP ${SC_MODULE} Version: ${SC_VERSION}")
 
 find_or_install_package(sc-core simply-cpp-dev simply-cpp 4.0.0)
 find_or_install_package(sc-geometry simply-cpp-geometry-dev simply-cpp-geometry 1.0.0)
-# SVG is read as XML by sc-web (libxml2).
-find_or_install_package(sc-web simply-cpp-web-dev simply-cpp-web 3.0.0)
+# SVG is read as XML by sc-xml (libxml2).
+find_or_install_package(sc-xml simply-cpp-xml-dev simply-cpp-xml 1.0.0)
 # sc::font_face: fontconfig finds the font, FreeType reads it. Through pkg-config too, linked by path.
 config_or_install_package(fontconfig libfontconfig-dev fontconfig)
 config_or_install_package(freetype2 libfreetype-dev freetype)
@@ -52,11 +52,11 @@ add_sc_object(font_face
         INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/src
         LINK_LIBRARIES sc::sc-core sc::sc-geometry PkgConfig::fontconfig PkgConfig::freetype2 PkgConfig::harfbuzz
         PUBLIC_LINK_LIBRARIES ${SC_GRAPHICS_FONTCONFIG_LIBRARY} ${SC_GRAPHICS_FREETYPE_LIBRARY} ${SC_GRAPHICS_HARFBUZZ_LIBRARY})
-# Drawings, and reading and writing them as SVG (through sc-web, out of the installed headers).
+# Drawings, and reading and writing them as SVG (through sc-xml, out of the installed headers).
 add_sc_object(drawing
         SOURCES src/drawing_svg.cpp
-        LINK_LIBRARIES sc::sc-core sc::sc-geometry sc::sc-web
-        PUBLIC_LINK_LIBRARIES sc::sc-web)
+        LINK_LIBRARIES sc::sc-core sc::sc-geometry sc::sc-xml
+        PUBLIC_LINK_LIBRARIES sc::sc-xml)
 
 add_sc_libraries(DESCRIPTION "simply-cpp-graphics")
 
@@ -76,8 +76,8 @@ add_sc_example(sc-graphics-demo)
 # sc-ai, which draws) built against an earlier one would call the wrong function, so they're
 # upgraded with it.
 # An emoji font, so emoji have a face to fall back on (a colour one).
-package_sc_module(DEPENDS "simply-cpp-web (>= 3.0.0~)" fonts-noto-color-emoji
-        DEV_DEPENDS "simply-cpp-dev (>= 4.0.0~)" "simply-cpp-geometry-dev (>= 1.0.0~)" "simply-cpp-web-dev (>= 3.0.0~)" libfontconfig-dev libfreetype-dev libharfbuzz-dev
+package_sc_module(DEPENDS "simply-cpp-xml (>= 1.0.0~)" fonts-noto-color-emoji
+        DEV_DEPENDS "simply-cpp-dev (>= 4.0.0~)" "simply-cpp-geometry-dev (>= 1.0.0~)" "simply-cpp-xml-dev (>= 1.0.0~)" libfontconfig-dev libfreetype-dev libharfbuzz-dev
         BREAKS "simply-cpp-image (<< 5.1.0~)" "simply-cpp-pdf (<< 3.1.0~)" "simply-cpp-mupdf (<< 4.1.0~)" "simply-cpp-ai (<< 2.0.2~)"
         "simply-cpp-litehtml (<< 1.0.0~)"
         # page_size's values are A3, A4 and A5 since 6.0.0: headers naming a4 don't compile against it.

@@ -2,7 +2,7 @@
 
 #include <sc/graphics/drawing.h>
 
-#include <sc/web/xml.h>
+#include <sc/xml/xml.h>
 
 #include <algorithm>
 #include <cctype>
@@ -273,7 +273,7 @@ namespace sc::graphics {
         }
 
         // Where a <use> or a gradient refers to: href, or SVG 1.1's xlink:href.
-        std::optional<std::string_view> href_of(const web::element &element) {
+        std::optional<std::string_view> href_of(const xml::element &element) {
             if (const auto href = element.attribute("href")) return href;
             return element.attribute("xlink:href");
         }
@@ -290,7 +290,7 @@ namespace sc::graphics {
         // The paint and placement in effect for an element: what it inherits, plus its own.
         struct context {
             std::optional<color> fill = color{0, 0, 0}; // a gradient's middle colour when there's one
-            std::optional<web::element> fill_gradient; // a <linearGradient> the fill refers to
+            std::optional<xml::element> fill_gradient; // a <linearGradient> the fill refers to
             fill_rule rule = fill_rule::nonzero;
             std::optional<color> stroke;
             double stroke_width = 1;
@@ -306,7 +306,7 @@ namespace sc::graphics {
             explicit reader(drawing &into) : into_(into) {
             }
 
-            void read(const web::element &root) {
+            void read(const xml::element &root) {
                 index(root);
                 context start;
                 const auto box = number_list(root["viewBox"]);
@@ -332,7 +332,7 @@ namespace sc::graphics {
 
         private:
             drawing &into_;
-            std::map<std::string, web::element> ids_;
+            std::map<std::string, xml::element> ids_;
             int depth_ = 0; // of <use>, against references that loop
             // The viewport's size in user units, what percentages are of: the viewBox's, or else the
             // width and height (an inner <svg> has its own).
@@ -363,25 +363,25 @@ namespace sc::graphics {
                 return text.find('%') == std::string_view::npos ? length(text) : coordinate(text, along);
             }
 
-            void index(const web::element &element) {
+            void index(const xml::element &element) {
                 if (const auto id = element.attribute("id")) ids_.emplace(std::string{*id}, element);
                 for (const auto child: element.children()) index(child);
             }
 
             // The element "#id" or "url(#id)" points at; nullptr when there's none.
-            const web::element *referenced(const std::string &value) const {
+            const xml::element *referenced(const std::string &value) const {
                 const auto found = ids_.find(reference(value));
                 return found == ids_.end() ? nullptr : &found->second;
             }
 
             // The element a <use> or gradient's href points at; nullptr when there's none.
-            const web::element *linked(const web::element &element) const {
+            const xml::element *linked(const xml::element &element) const {
                 const auto href = href_of(element);
                 return href ? referenced(std::string{*href}) : nullptr;
             }
 
             // A property: from style="..." first (it wins), then the presentation attribute.
-            static std::optional<std::string> property(const web::element &element, const std::string &name) {
+            static std::optional<std::string> property(const xml::element &element, const std::string &name) {
                 if (auto declared = element.style().value(name)) return std::move(*declared); // a copy, from the temporary style
                 if (const auto value = element.attribute(name)) return trimmed(std::string{*value});
                 return std::nullopt;
@@ -391,7 +391,7 @@ namespace sc::graphics {
             // (when that's given), with its middle colour as the flat one; a radial gradient is that
             // flat colour (TODO: radial gradients), a pattern its fallback colour, if any.
             std::optional<color> paint(const std::string &value, const std::optional<color> &inherited,
-                                       std::optional<web::element> *gradient = nullptr) const {
+                                       std::optional<xml::element> *gradient = nullptr) const {
                 if (gradient) gradient->reset();
                 if (value == "none" || value == "transparent") return std::nullopt;
                 if (value == "inherit") return inherited;
@@ -412,9 +412,9 @@ namespace sc::graphics {
                 }
             }
 
-            void apply_paint(const web::element &element, context &now) const {
+            void apply_paint(const xml::element &element, context &now) const {
                 if (const auto v = property(element, "fill")) {
-                    std::optional<web::element> gradient;
+                    std::optional<xml::element> gradient;
                     now.fill = paint(*v, now.fill, &gradient);
                     if (*v != "inherit") now.fill_gradient = gradient;
                 }
@@ -458,8 +458,8 @@ namespace sc::graphics {
             }
 
             // A gradient's attribute, from it or the gradients it refers to with href, nearest first.
-            std::optional<std::string_view> gradient_attribute(const web::element &gradient, const char *name) const {
-                const web::element *at = &gradient;
+            std::optional<std::string_view> gradient_attribute(const xml::element &gradient, const char *name) const {
+                const xml::element *at = &gradient;
                 for (int depth = 0; at && depth < 8; ++depth) {
                     if (const auto value = at->attribute(name)) return value;
                     at = linked(*at);
@@ -468,8 +468,8 @@ namespace sc::graphics {
             }
 
             // Its <stop>s, or those of the gradient it refers to with href (the first that has any).
-            std::vector<linear_gradient::stop> stops_of(const web::element &gradient) const {
-                const web::element *at = &gradient;
+            std::vector<linear_gradient::stop> stops_of(const xml::element &gradient) const {
+                const xml::element *at = &gradient;
                 for (int depth = 0; at && depth < 8; ++depth) {
                     std::vector<linear_gradient::stop> stops;
                     for (const auto child: at->children("stop")) {
@@ -492,7 +492,7 @@ namespace sc::graphics {
             // A <linearGradient> for a shape drawn so (in its own coordinates, placed by now.placed):
             // in the shape's bounding box (objectBoundingBox, the default) or in user space, through
             // gradientTransform. Nothing for a shape without an area to spread it over.
-            std::optional<linear_gradient> gradient_for(const web::element &gradient, const shape &local, const context &now) const {
+            std::optional<linear_gradient> gradient_for(const xml::element &gradient, const shape &local, const context &now) const {
                 const bool user_space = gradient_attribute(gradient, "gradientUnits") == "userSpaceOnUse";
                 const auto coordinate = [&](const char *name, const double fallback) {
                     const auto value = gradient_attribute(gradient, name);
@@ -519,7 +519,7 @@ namespace sc::graphics {
             }
 
             // A basic shape or path in the element's own coordinates; nothing for anything else.
-            std::optional<shape> geometry_of(const web::element &element) const {
+            std::optional<shape> geometry_of(const xml::element &element) const {
                 const auto name = element.name();
                 const auto at = [&](const char *attribute, const double fallback = 0) {
                     return coordinate(element[attribute], axis_of(attribute), fallback);
@@ -563,7 +563,7 @@ namespace sc::graphics {
             // A clipPath's (or mask's) shapes as one path in the drawing's coordinates. A mask is taken
             // as a clip of its shapes, their luminance aside: that's what icon exports (Sketch's) use
             // masks for.
-            std::optional<path> clip_path(const web::element &clip, const transform &placed) const {
+            std::optional<path> clip_path(const xml::element &clip, const transform &placed) const {
                 path outline;
                 collect(clip, transform_list(clip["transform"]).then(placed), outline, 0);
                 if (outline.empty()) return std::nullopt;
@@ -571,7 +571,7 @@ namespace sc::graphics {
             }
 
             // Every shape under parent, through <g> and <use>, into outline.
-            void collect(const web::element &parent, const transform &placed, path &outline, const int depth) const {
+            void collect(const xml::element &parent, const transform &placed, path &outline, const int depth) const {
                 if (depth > 16) return;
                 for (const auto child: parent.children()) {
                     const auto name = child.name();
@@ -593,12 +593,12 @@ namespace sc::graphics {
                 }
             }
 
-            void children(const web::element &parent, const context &now) {
+            void children(const xml::element &parent, const context &now) {
                 for (const auto child: parent.children()) element(child, now);
             }
 
             // Its text, its descendants' included, as SVG renders it.
-            static std::string text_of(const web::element &node) {
+            static std::string text_of(const xml::element &node) {
                 const std::string all = node.text();
                 // Runs of white space as one space.
                 std::string collapsed;
@@ -614,7 +614,7 @@ namespace sc::graphics {
             // for "none", else fitted ("meet") or filling it and clipped ("slice"), aligned by
             // xMin/xMid/xMax and YMin/YMid/YMax.
             // TODO: images in files (from_svg has no folder to find them in), opacity.
-            void image(const web::element &node, const context &now) {
+            void image(const xml::element &node, const context &now) {
                 const auto href = href_of(node);
                 if (!href || !href->starts_with("data:")) return;
                 std::optional<bitmap> picture;
@@ -649,7 +649,7 @@ namespace sc::graphics {
                 into_.add(figure{std::move(*picture), figure::filling(placed).then(now.placed), clip});
             }
 
-            void element(const web::element &node, const context &inherited) {
+            void element(const xml::element &node, const context &inherited) {
                 const auto name = node.name();
                 if (name == "defs" || name == "clipPath" || name == "symbol" || name == "title" || name == "desc" || name == "metadata" ||
                     name == "style" || name == "linearGradient" || name == "radialGradient" || name == "pattern" || name == "marker" ||
@@ -809,10 +809,10 @@ namespace sc::graphics {
     }
 
     drawing drawing::from_svg(const std::string_view svg) {
-        std::optional<web::document> document;
+        std::optional<xml::document> document;
         try {
-            document = web::document::parse(svg);
-        } catch (const web::error &mistake) {
+            document = xml::document::parse(svg);
+        } catch (const xml::error &mistake) {
             throw std::runtime_error(std::string{"sc::graphics::drawing: not SVG ("} + mistake.what() + ")");
         }
         const auto root = document->root();
