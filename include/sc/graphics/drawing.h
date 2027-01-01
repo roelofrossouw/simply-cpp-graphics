@@ -104,7 +104,10 @@ namespace sc::graphics {
         /// colours and opacity, presentation attributes, style="..." and <style> sheets (rules of
         /// simple selectors: a type, .class and #id, by specificity; no combinators, pseudo-classes
         /// or @media). Shapes keep their kind where their transform allows; a mask is read as a
-        /// clip of its shapes. The page is the
+        /// clip of its shapes. Text under a turned, skewed or mirrored transform is an inset turned
+        /// with it; a <textPath>'s characters sit on its path (startOffset, text-anchor), each
+        /// turned to the path's direction, still text (letters aren't bent; text beside a
+        /// textPath in the same <text> is left out). The page is the
         /// width and height in pixels (units converted), the viewBox fitted into it; else the
         /// viewBox's size. Percentages in shapes, images, text and <use> are of the viewport (the
         /// viewBox, else the width and height; an inner <svg> has its own). Linear and radial gradients are read (stops, units, gradientTransform,

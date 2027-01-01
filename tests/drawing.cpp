@@ -317,6 +317,77 @@ int main() {
         CHECK(std::holds_alternative<sc::graphics::inset>(back.items().at(0)));
     }
 
+    SECTION("Text along a path: each character on it, turned to its direction, characters past its end left out");
+    {
+        const auto picture = sc::graphics::drawing::from_svg(
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="300" height="300"><defs>)svg"
+            R"svg(<path id="flat" d="M 10 50 H 290"/><path id="down" d="M 20 80 V 280"/>)svg"
+            R"svg(<path id="round" d="M 100 200 A 50 50 0 0 1 200 200"/><path id="short" d="M 10 290 H 40"/></defs>)svg"
+            R"svg(<text font-size="20" fill="navy"><textPath href="#flat">Made up</textPath></text>)svg"
+            R"svg(<text font-size="20"><textPath xlink:href="#down" startOffset="50%" text-anchor="middle">Down</textPath></text>)svg"
+            R"svg(<text font-size="10"><textPath href="#round" startOffset="50%" text-anchor="middle">Around the arc</textPath></text>)svg"
+            R"svg(<text font-size="20"><textPath href="#short">Far too long</textPath></text></svg>)svg");
+        std::vector<const sc::graphics::label *> upright;
+        std::vector<const sc::graphics::inset *> turned;
+        for (const auto &item: picture.items()) {
+            if (const auto *words = std::get_if<sc::graphics::label>(&item)) upright.push_back(words);
+            if (const auto *inset = std::get_if<sc::graphics::inset>(&item)) turned.push_back(inset);
+        }
+        // Along the flat line: six letters (the space isn't drawn), upright, on its baseline, in
+        // order and as far apart as the text's own advances.
+        std::string flat;
+        for (const auto *words: upright)
+            if (words->text.position.y() == 50) flat += words->text.content;
+        CHECK_EQ(flat, std::string{"Madeup"});
+        if (upright.size() >= 2) {
+            CHECK_NEAR(upright[0]->text.position.x(), 10.0, 1e-6);
+            CHECK(upright[0]->fill.colour() == sc::color{"navy"});
+            const double first = sc::graphics::label{sc::graphics::text{"M", {0, 0}, upright[0]->text.font}}.bounds().width();
+            const double both = sc::graphics::label{sc::graphics::text{"Ma", {0, 0}, upright[0]->text.font}}.bounds().width();
+            CHECK_NEAR(upright[1]->text.position.x() - upright[0]->text.position.x(), first, 1e-6);
+            CHECK(both > first);
+        }
+        // Down the vertical line, centred on its middle: turned a quarter clockwise, the letters'
+        // baselines running down at x = 20, the word's middle at y = 180.
+        std::vector<sc::point> down;
+        for (const auto *inset: turned) {
+            const auto &words = std::get<sc::graphics::label>(inset->picture->items().at(0));
+            const auto start = inset->placement.apply(words.text.position);
+            const auto along = inset->placement.apply(sc::point{words.text.position.x() + 1, words.text.position.y()});
+            if (std::abs(start.x() - 20) < 1e-6) {
+                CHECK_NEAR(along.y() - start.y(), 1.0, 1e-6);
+                down.push_back(start);
+            }
+        }
+        CHECK_EQ(down.size(), std::size_t{4});
+        if (down.size() == 4) {
+            const double width = sc::graphics::label{sc::graphics::text{"Down", {0, 0}, sc::graphics::font{"sans-serif", 20}}}.bounds().width();
+            CHECK_NEAR(down.front().y(), 180 - width / 2, 0.1);
+        }
+        // Around the arc: each letter's middle on the circle, the letters turning with it.
+        std::size_t on_arc = 0;
+        double lowest = 360, highest = -360;
+        for (const auto *inset: turned) {
+            const auto &words = std::get<sc::graphics::label>(inset->picture->items().at(0));
+            if (words.text.font.size != 10) continue;
+            const double advance = words.bounds().width();
+            const auto middle = inset->placement.apply(sc::point{words.text.position.x() + advance / 2, words.text.position.y()});
+            CHECK_NEAR(std::hypot(middle.x() - 150, middle.y() - 200), 50.0, 0.05);
+            const double degrees = std::atan2(inset->placement.b(), inset->placement.a()) * 180 / std::numbers::pi;
+            lowest = std::min(lowest, degrees);
+            highest = std::max(highest, degrees);
+            ++on_arc;
+        }
+        CHECK_LT(5u, on_arc);
+        CHECK_LT(lowest, -30.0); // climbing at the start, falling at the end
+        CHECK_LT(30.0, highest);
+        // On a 30-unit line only the first letters fit.
+        std::string fits;
+        for (const auto *words: upright)
+            if (words->text.position.y() == 290) fits += words->text.content;
+        CHECK(!fits.empty() && fits.size() < 4 && std::string{"Far"}.starts_with(fits));
+    }
+
     SECTION("Writing SVG and reading it back");
     {
         sc::graphics::drawing picture{{200, 100}};

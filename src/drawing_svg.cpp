@@ -769,6 +769,105 @@ namespace sc::graphics {
                 into_.add(figure{std::move(*picture), figure::filling(placed).then(now.placed), clip});
             }
 
+            // Moved back by its width for text-anchor middle (half) and end.
+            static void anchored(text &sample, const std::string_view anchor) {
+                if (anchor == "middle" || anchor == "end") {
+                    const double width = label{sample}.bounds().width();
+                    sample.position.x(sample.position.x() - (anchor == "middle" ? width / 2 : width));
+                }
+            }
+
+            // Text in the element's coordinates drawn through m, in now's fill and clip.
+            void place(text sample, const transform &m, const context &now) {
+                const sc::graphics::fill paint{with_opacity(*now.fill, now.fill_opacity * now.opacity)};
+                constexpr double close = 1e-9;
+                if (std::abs(m.b()) < close && std::abs(m.c()) < close && m.a() > 0 && std::abs(m.a() - m.d()) < close * std::max(1.0, m.a())) {
+                    // Upright, evenly scaled: the text where it lands, its size scaled.
+                    sample.font.size *= m.scale_factor();
+                    sample.position = m.apply(sample.position);
+                    into_.add(std::move(sample), paint, now.clip);
+                    return;
+                }
+                // Turned, skewed, mirrored or stretched: the text as written, in a drawing of its
+                // own placed through the transform (in a PDF a form, its glyphs turned with it).
+                // Its page holds it with room around, for what bounds() may not (overhang).
+                const rect box = label{sample}.bounds();
+                const double room = 0.5 * sample.font.size + 2;
+                sample.position = point{sample.position.x() - box.left() + room, sample.position.y() - box.top() + room};
+                auto own = std::make_shared<drawing>();
+                own->page({box.width() + 2 * room, box.height() + 2 * room});
+                own->add(std::move(sample), paint);
+                into_.add(std::shared_ptr<const drawing>{std::move(own)}, transform::translate(box.left() - room, box.top() - room).then(m), now.clip);
+            }
+
+            // A <textPath>'s text along the shape it refers to: each character's middle on the path
+            // at its distance along it (from startOffset, moved back for text-anchor middle or end),
+            // turned to the path's direction there; characters off either end aren't drawn, as SVG
+            // has it. Each stays text (turned ones in insets). Advances are those of the text so far,
+            // so kerning is kept; letters aren't bent, and method/spacing/side are taken as their
+            // defaults (align, auto, left).
+            void text_path(const xml::element &node, const context &outer) {
+                context now = outer;
+                apply_paint(node, now);
+                if (!now.fill) return;
+                const auto *found = linked(node);
+                if (!found) return;
+                const auto shape = geometry_of(*found);
+                if (!shape) return;
+                const path route = to_path(transform_list((*found)["transform"]).apply(*shape));
+                // The path as straight pieces, with the distance along it where each starts.
+                struct piece {
+                    point from, to;
+                    double start, length;
+                };
+                std::vector<piece> pieces;
+                double total = 0;
+                for (const auto &outline: route.flattened(0.05)) {
+                    const auto &corners = outline.points;
+                    const auto add = [&](const point &a, const point &b) {
+                        const double length = std::hypot(b.x() - a.x(), b.y() - a.y());
+                        if (length <= 0) return;
+                        pieces.push_back({a, b, total, length});
+                        total += length;
+                    };
+                    for (std::size_t i = 1; i < corners.size(); ++i) add(corners[i - 1], corners[i]);
+                    if (outline.closed && corners.size() > 2) add(corners[corners.size() - 1], corners[0]);
+                }
+                if (pieces.empty()) return;
+                const auto content = text_of(node);
+                if (content.empty()) return;
+                const auto width_of = [&](const std::string &part) { return label{text{part, {0, 0}, now.lettering}}.bounds().width(); };
+                const std::string_view offset = node.attribute("startOffset", "0");
+                double start = offset.find('%') != std::string_view::npos ? number(offset) / 100 * total : number(offset);
+                const double whole = width_of(content);
+                if (now.anchor == "middle") start -= whole / 2;
+                else if (now.anchor == "end") start -= whole;
+                double before = 0; // the advance of the text before this character
+                for (std::size_t at = 0; at < content.size();) {
+                    std::size_t next = at + 1; // one UTF-8 character, with the marks that follow it
+                    while (next < content.size() && (static_cast<unsigned char>(content[next]) & 0xC0) == 0x80) ++next;
+                    while (next + 1 < content.size() && static_cast<unsigned char>(content[next]) == 0xCC) { // U+0300-U+033F combining marks
+                        next += 2;
+                        while (next < content.size() && (static_cast<unsigned char>(content[next]) & 0xC0) == 0x80) ++next;
+                    }
+                    const double after = width_of(content.substr(0, next));
+                    const double advance = after - before;
+                    const double middle = start + before + advance / 2;
+                    const std::string character = content.substr(at, next - at);
+                    before = after;
+                    at = next;
+                    if (character == " " || middle < 0 || middle > total) continue;
+                    const auto piece = std::ranges::upper_bound(pieces, middle, {}, &piece::start) - 1;
+                    const double t = (middle - piece->start) / piece->length;
+                    const double dx = (piece->to.x() - piece->from.x()) / piece->length, dy = (piece->to.y() - piece->from.y()) / piece->length;
+                    const point on{piece->from.x() + (piece->to.x() - piece->from.x()) * t, piece->from.y() + (piece->to.y() - piece->from.y()) * t};
+                    const double degrees = std::atan2(dy, dx) * 180 / std::numbers::pi;
+                    // Drawn at the origin, its middle there, then turned and moved onto the path.
+                    text sample{character, {-advance / 2, 0}, now.lettering};
+                    place(std::move(sample), transform::rotate(degrees).then(transform::translate(on.x(), on.y())).then(now.placed), now);
+                }
+            }
+
             void element(const xml::element &node, const context &inherited) {
                 const auto name = node.name();
                 if (name == "defs" || name == "clipPath" || name == "symbol" || name == "title" || name == "desc" || name == "metadata" ||
@@ -823,39 +922,19 @@ namespace sc::graphics {
                 }
                 if (name == "text") {
                     if (!now.fill) return;
+                    bool along = false;
+                    for (const auto child: node.children())
+                        if (child.is("textPath")) {
+                            along = true;
+                            text_path(child, now);
+                        }
+                    if (along) return; // the text beside a textPath is left out (TODO)
                     auto content = text_of(node);
                     if (content.empty()) return;
-                    const sc::graphics::fill paint{with_opacity(*now.fill, now.fill_opacity * now.opacity)};
-                    const auto &m = now.placed;
                     const point at{coordinate(node["x"], axis::x), coordinate(node["y"], axis::y)};
-                    const auto anchored = [&](text &sample) {
-                        if (now.anchor == "middle" || now.anchor == "end") {
-                            const double width = label{sample}.bounds().width();
-                            sample.position.x(sample.position.x() - (now.anchor == "middle" ? width / 2 : width));
-                        }
-                    };
-                    constexpr double close = 1e-9;
-                    if (std::abs(m.b()) < close && std::abs(m.c()) < close && m.a() > 0 && std::abs(m.a() - m.d()) < close * std::max(1.0, m.a())) {
-                        // Upright, evenly scaled: the text where it lands, its size scaled.
-                        font lettering = now.lettering;
-                        lettering.size *= m.scale_factor();
-                        text sample{std::move(content), m.apply(at), lettering};
-                        anchored(sample);
-                        into_.add(std::move(sample), paint, now.clip);
-                        return;
-                    }
-                    // Turned, skewed, mirrored or stretched: the text as written, in a drawing of its
-                    // own placed through the transform (in a PDF a form, its glyphs turned with it).
-                    // Its page holds it with room around, for what bounds() may not (overhang).
                     text sample{std::move(content), at, now.lettering};
-                    anchored(sample);
-                    const rect box = label{sample}.bounds();
-                    const double room = 0.5 * now.lettering.size + 2;
-                    sample.position = point{sample.position.x() - box.left() + room, sample.position.y() - box.top() + room};
-                    auto own = std::make_shared<drawing>();
-                    own->page({box.width() + 2 * room, box.height() + 2 * room});
-                    own->add(std::move(sample), paint);
-                    into_.add(std::shared_ptr<const drawing>{std::move(own)}, transform::translate(box.left() - room, box.top() - room).then(m), now.clip);
+                    anchored(sample, now.anchor);
+                    place(std::move(sample), now.placed, now);
                     return;
                 }
                 if (name == "image") {
