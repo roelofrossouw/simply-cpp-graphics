@@ -49,6 +49,12 @@ header: PDFs embed it as it is, an `sc::image::picture` decodes it, an `sc::grap
 keeps it as a figure (an SVG `<image>` with a data: URI). `push_clip()` and
 `pop_clip()` limit what's drawn to inside a path until popped; clips nest.
 
+A picture drawn many times (a logo, a background on every label of a sheet) can be shared:
+`canvas.draw(std::shared_ptr<const sc::graphics::drawing>, box)` draws it by reference. A drawing
+records it as an `sc::graphics::inset` (the shared drawing and its placement), an
+`sc::pdflite::writer` writes it into the file once (a form XObject) and places it for every use,
+and other canvases draw its items (`canvas::paint_drawing()`).
+
 An `sc::graphics::appearance` is an `sc::graphics::stroke` (colour and width; black, 1 wide by
 default) and an `sc::graphics::fill` (colour and fill rule; none by default). A colour
 or stroke converts to an outline only, `{stroke, fill}` gives both, and

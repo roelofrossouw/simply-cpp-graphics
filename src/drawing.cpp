@@ -39,6 +39,20 @@ namespace sc::graphics {
 
     rect figure::bounds() const { return within(placement.apply(rect{0, 0, 1, 1}).bounds(), clip); }
 
+    rect inset::bounds() const {
+        if (!picture) {
+            const point at = placement.apply(point{0, 0});
+            return within(rect{at.x(), at.y(), 0, 0}, clip);
+        }
+        return within(placement.apply(picture->frame()).bounds(), clip);
+    }
+
+    bool inset::operator==(const inset &other) const {
+        if (placement != other.placement || clip != other.clip) return false;
+        if (picture == other.picture) return true;
+        return picture && other.picture && *picture == *other.picture;
+    }
+
     bool label::operator==(const label &other) const {
         return text.content == other.text.content && text.position == other.text.position && text.font == other.text.font &&
                fill == other.fill && clip == other.clip;
@@ -57,6 +71,10 @@ namespace sc::graphics {
 
     void drawing::add(sc::graphics::bitmap picture, const rect &position, std::optional<path> clip) {
         items_.emplace_back(figure{std::move(picture), figure::filling(position), std::move(clip)});
+    }
+
+    void drawing::add(std::shared_ptr<const drawing> picture, const transform &placement, std::optional<path> clip) {
+        items_.emplace_back(inset{std::move(picture), placement, std::move(clip)});
     }
 
     void drawing::add(item thing) { items_.push_back(std::move(thing)); }
@@ -90,6 +108,9 @@ namespace sc::graphics {
             } else if (auto *image = std::get_if<figure>(&item)) {
                 image->placement = image->placement.then(change);
                 image->clip = moved_clip(image->clip);
+            } else if (auto *shared = std::get_if<inset>(&item)) {
+                shared->placement = shared->placement.then(change);
+                shared->clip = moved_clip(shared->clip);
             } else {
                 auto &text = std::get<label>(item);
                 // The box the glyphs took, through the transform; the text set again at its corner.
@@ -132,6 +153,10 @@ namespace sc::graphics {
 
     void drawing::paint_bitmap(const bitmap &picture, const transform &placement) {
         items_.emplace_back(figure{picture, placement, innermost(clips_)});
+    }
+
+    void drawing::paint_drawing(const std::shared_ptr<const drawing> &picture, const transform &placement) {
+        items_.emplace_back(inset{picture, placement, innermost(clips_)});
     }
 
     void drawing::push_clip(const path &shape) { clips_.push_back(shape); }

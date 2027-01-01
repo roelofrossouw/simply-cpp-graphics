@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iterator>
 #include <map>
@@ -308,6 +309,7 @@ namespace sc::graphics {
 
             void read(const xml::element &root) {
                 index(root);
+                read_stylesheets(root);
                 context start;
                 const auto box = number_list(root["viewBox"]);
                 const double width = length(root["width"]), height = length(root["height"]);
@@ -380,9 +382,119 @@ namespace sc::graphics {
                 return href ? referenced(std::string{*href}) : nullptr;
             }
 
-            // A property: from style="..." first (it wins), then the presentation attribute.
-            static std::optional<std::string> property(const xml::element &element, const std::string &name) {
+            // A rule of a <style> sheet, for one simple selector: a type (or *), an id and classes,
+            // together (rect.a.b, #c, .d); its declarations as a style="..." has them.
+            struct rule {
+                std::string type, id;
+                std::vector<std::string> classes;
+                int specificity = 0;
+                xml::style declarations;
+            };
+            std::vector<rule> rules_; // in the order they're written: a later one wins a tie
+
+            void read_stylesheets(const xml::element &element) {
+                if (element.is("style")) read_stylesheet(element.text());
+                for (const auto child: element.children()) read_stylesheets(child);
+            }
+
+            // CSS: rules of simple selectors, comma-separated; comments, at-rules (@media, @font-face,
+            // @import) and selectors with combinators, pseudo-classes or attributes are left out.
+            void read_stylesheet(std::string_view css) {
+                std::string text;
+                for (std::size_t i = 0; i < css.size(); ++i) { // without comments
+                    if (css.compare(i, 2, "/*") == 0) {
+                        const auto end = css.find("*/", i + 2);
+                        if (end == std::string_view::npos) break;
+                        i = end + 1;
+                        continue;
+                    }
+                    text += css[i];
+                }
+                std::size_t at = 0;
+                while (at < text.size()) {
+                    const auto open = text.find('{', at);
+                    if (open == std::string::npos) break;
+                    const std::string selectors = trimmed(text.substr(at, open - at));
+                    // Its block, braces inside it (an at-rule's) matched.
+                    std::size_t close = open + 1;
+                    for (int depth = 1; close < text.size(); ++close) {
+                        if (text[close] == '{') ++depth;
+                        else if (text[close] == '}' && --depth == 0) break;
+                    }
+                    const std::string block = text.substr(open + 1, close - open - 1);
+                    at = close + 1;
+                    if (selectors.empty() || selectors.front() == '@') continue;
+                    std::size_t start = 0;
+                    while (start <= selectors.size()) {
+                        auto end = selectors.find(',', start);
+                        if (end == std::string::npos) end = selectors.size();
+                        if (auto parsed = simple_selector(trimmed(selectors.substr(start, end - start)))) {
+                            parsed->declarations = xml::style{block};
+                            rules_.push_back(std::move(*parsed));
+                        }
+                        start = end + 1;
+                    }
+                }
+            }
+
+            static std::optional<rule> simple_selector(const std::string &selector) {
+                if (selector.empty() || selector.find_first_of(" \t\n\r>+~:[") != std::string::npos) return std::nullopt;
+                rule out;
+                std::size_t i = 0;
+                const auto name_end = [&](std::size_t from) { return std::min(selector.find_first_of(".#", from), selector.size()); };
+                if (selector[0] != '.' && selector[0] != '#') {
+                    i = name_end(0);
+                    out.type = selector.substr(0, i);
+                    if (out.type == "*") out.type.clear();
+                    else out.specificity += 1;
+                }
+                while (i < selector.size()) {
+                    const char kind = selector[i];
+                    const auto end = name_end(i + 1);
+                    const std::string name = selector.substr(i + 1, end - i - 1);
+                    if (name.empty()) return std::nullopt;
+                    if (kind == '#') {
+                        out.id = name;
+                        out.specificity += 100;
+                    } else {
+                        out.classes.push_back(name);
+                        out.specificity += 10;
+                    }
+                    i = end;
+                }
+                return out;
+            }
+
+            static bool matches(const rule &which, const xml::element &element) {
+                if (!which.type.empty() && element.name() != which.type) return false;
+                if (!which.id.empty() && element.attribute("id").value_or("") != which.id) return false;
+                if (which.classes.empty()) return true;
+                const auto classes = element.attribute("class");
+                if (!classes) return false;
+                return std::ranges::all_of(which.classes, [&](const std::string &wanted) {
+                    std::size_t start = 0;
+                    const std::string_view list = *classes;
+                    while (start < list.size()) {
+                        const auto blank = std::min(list.find_first_of(" \t\n\r", start), list.size());
+                        if (list.substr(start, blank - start) == wanted) return true;
+                        start = blank + 1;
+                    }
+                    return false;
+                });
+            }
+
+            // A property: from style="..." first (it wins), then the <style> sheets' rules (the most
+            // specific, then the last), then the presentation attribute.
+            std::optional<std::string> property(const xml::element &element, const std::string &name) const {
                 if (auto declared = element.style().value(name)) return std::move(*declared); // a copy, from the temporary style
+                const rule *best = nullptr;
+                for (const auto &each: rules_)
+                    if ((!best || each.specificity >= best->specificity) && each.declarations.contains(name) && matches(each, element)) best = &each;
+                if (best) {
+                    std::string value = trimmed(std::string{*best->declarations.value(name)});
+                    if (const auto important = value.find("!important"); important != std::string::npos) value = trimmed(value.substr(0, important));
+                    return value;
+                }
                 if (const auto value = element.attribute(name)) return trimmed(std::string{*value});
                 return std::nullopt;
             }
@@ -662,8 +774,27 @@ namespace sc::graphics {
                     now.placed = transform::translate(coordinate(node["x"], axis::x), coordinate(node["y"], axis::y)).then(now.placed);
                     apply_paint(node, now);
                     ++depth_;
-                    if (found->is("symbol")) children(*found, now);
-                    else element(*found, now);
+                    if (found->is("symbol")) {
+                        // Its viewBox fitted into the <use>'s width and height (the viewport's by
+                        // default), evenly and centred as preserveAspectRatio's default has it.
+                        const sc::size outer = viewport_;
+                        const auto box = number_list((*found)["viewBox"]);
+                        if (box.size() == 4 && box[2] > 0 && box[3] > 0) {
+                            const double width = extent(node.attribute("width", "100%"), axis::x), height = extent(node.attribute("height", "100%"), axis::y);
+                            if (width > 0 && height > 0) {
+                                const double scale = std::min(width / box[2], height / box[3]);
+                                now.placed = transform::translate(-box[0], -box[1])
+                                                 .then(transform::scale(scale))
+                                                 .then(transform::translate((width - box[2] * scale) / 2, (height - box[3] * scale) / 2))
+                                                 .then(now.placed);
+                            }
+                            viewport_ = {box[2], box[3]};
+                        }
+                        children(*found, now);
+                        viewport_ = outer;
+                    } else {
+                        element(*found, now);
+                    }
                     --depth_;
                     return;
                 }
@@ -849,25 +980,41 @@ namespace sc::graphics {
             return "gradient" + std::to_string(found - gradients.begin() + 1);
         };
         std::string body;
-        for (const auto &item: items_) {
-            if (const auto *shape = std::get_if<drawable>(&item)) {
-                body += "  " + element_of(shape->shape, paint_attributes(shape->appearance, gradient_id) + clip_attribute(shape->clip)) + "\n";
-            } else if (const auto *image = std::get_if<figure>(&item)) {
-                const auto &m = image->placement;
-                body += "  <image" + attribute("width", "1") + attribute("height", "1") + attribute("preserveAspectRatio", "none") +
-                        attribute("transform", "matrix(" + format(m.a()) + " " + format(m.b()) + " " + format(m.c()) + " " + format(m.d()) + " " +
-                                               format(m.e()) + " " + format(m.f()) + ")") +
-                        clip_attribute(image->clip) + attribute("href", image->bitmap.data_uri()) + "/>\n";
-            } else {
-                const auto &text = std::get<label>(item);
-                const auto &spec = text.text.font;
-                body += "  <text" + attribute("x", format(text.text.position.x())) + attribute("y", format(text.text.position.y())) +
-                        attribute("font-family", escaped(spec.family)) + attribute("font-size", format(spec.size)) +
-                        (spec.weight != 400 ? attribute("font-weight", std::to_string(spec.weight)) : "") +
-                        (spec.italic ? attribute("font-style", "italic") : "") + colour_attributes("fill", text.fill.colour()) +
-                        clip_attribute(text.clip) + ">" + escaped(text.text.content) + "</text>\n";
+        // Each item as an element; an inset's items inside a <g> of its placement (in a <g> of its
+        // clip, which is in the outer coordinates), written again for every inset: from_svg()
+        // reads a group back as its shapes.
+        std::function<void(const std::vector<item> &, const std::string &)> write_items = [&](const std::vector<item> &items, const std::string &indent) {
+            for (const auto &item: items) {
+                if (const auto *shared = std::get_if<inset>(&item)) {
+                    if (!shared->picture) continue;
+                    const auto &m = shared->placement;
+                    const std::string clipped = clip_attribute(shared->clip);
+                    if (!clipped.empty()) body += indent + "<g" + clipped + ">\n";
+                    body += indent + "<g" + attribute("transform", "matrix(" + format(m.a()) + " " + format(m.b()) + " " + format(m.c()) + " " + format(m.d()) + " " +
+                                                                       format(m.e()) + " " + format(m.f()) + ")") + ">\n";
+                    write_items(shared->picture->items(), indent + "  ");
+                    body += indent + "</g>\n";
+                    if (!clipped.empty()) body += indent + "</g>\n";
+                } else if (const auto *shape = std::get_if<drawable>(&item)) {
+                    body += indent + element_of(shape->shape, paint_attributes(shape->appearance, gradient_id) + clip_attribute(shape->clip)) + "\n";
+                } else if (const auto *image = std::get_if<figure>(&item)) {
+                    const auto &m = image->placement;
+                    body += indent + "<image" + attribute("width", "1") + attribute("height", "1") + attribute("preserveAspectRatio", "none") +
+                            attribute("transform", "matrix(" + format(m.a()) + " " + format(m.b()) + " " + format(m.c()) + " " + format(m.d()) + " " +
+                                                   format(m.e()) + " " + format(m.f()) + ")") +
+                            clip_attribute(image->clip) + attribute("href", image->bitmap.data_uri()) + "/>\n";
+                } else {
+                    const auto &text = std::get<label>(item);
+                    const auto &spec = text.text.font;
+                    body += indent + "<text" + attribute("x", format(text.text.position.x())) + attribute("y", format(text.text.position.y())) +
+                            attribute("font-family", escaped(spec.family)) + attribute("font-size", format(spec.size)) +
+                            (spec.weight != 400 ? attribute("font-weight", std::to_string(spec.weight)) : "") +
+                            (spec.italic ? attribute("font-style", "italic") : "") + colour_attributes("fill", text.fill.colour()) +
+                            clip_attribute(text.clip) + ">" + escaped(text.text.content) + "</text>\n";
+                }
             }
-        }
+        };
+        write_items(items_, "  ");
         std::string out = "<svg xmlns=\"http://www.w3.org/2000/svg\"" + attribute("width", format(frame.width())) +
                           attribute("height", format(frame.height())) + attribute("viewBox", "0 0 " + format(frame.width()) + " " + format(frame.height())) + ">\n";
         if (!clips.empty() || !gradients.empty()) {

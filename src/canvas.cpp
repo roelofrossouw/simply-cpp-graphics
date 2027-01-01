@@ -90,22 +90,43 @@ namespace sc::graphics {
                 using kind = std::decay_t<decltype(thing)>;
                 if constexpr (std::same_as<kind, drawable>) draw(thing.shape, thing.appearance);
                 else if constexpr (std::same_as<kind, figure>) paint_bitmap(thing.bitmap, thing.placement);
-                else draw(thing.text, thing.fill);
+                else if constexpr (std::same_as<kind, inset>) {
+                    if (thing.picture) paint_drawing(thing.picture, thing.placement);
+                } else draw(thing.text, thing.fill);
                 if (thing.clip) pop_clip();
             }, item);
         }
     }
 
+    namespace {
+        // What fits frame into position, aspect ratio kept, centred; nothing when either is empty.
+        std::optional<transform> fitting(const rect &frame, const rect &position) {
+            if (frame.width() <= 0 || frame.height() <= 0) return std::nullopt;
+            const double scale = std::min(position.width() / frame.width(), position.height() / frame.height());
+            if (!(scale > 0)) return std::nullopt;
+            const point offset{position.left() + (position.width() - frame.width() * scale) / 2,
+                               position.top() + (position.height() - frame.height() * scale) / 2};
+            return transform::translate(-frame.left(), -frame.top()).then(transform::scale(scale)).then(transform::translate(offset));
+        }
+    }
+
     void canvas::draw(const drawing &picture, const rect &position) {
-        const rect frame = picture.frame();
-        if (frame.width() <= 0 || frame.height() <= 0) return;
-        const double scale = std::min(position.width() / frame.width(), position.height() / frame.height());
-        if (scale <= 0) return;
-        const point offset{position.left() + (position.width() - frame.width() * scale) / 2,
-                           position.top() + (position.height() - frame.height() * scale) / 2};
+        const auto fit = fitting(picture.frame(), position);
+        if (!fit) return;
         drawing fitted = picture;
-        fitted.apply(transform::translate(-frame.left(), -frame.top()).then(transform::scale(scale)).then(transform::translate(offset)));
+        fitted.apply(*fit);
         draw(fitted);
+    }
+
+    void canvas::draw(const std::shared_ptr<const drawing> &picture, const rect &position) {
+        if (!picture) return;
+        if (const auto fit = fitting(picture->frame(), position)) paint_drawing(picture, *fit);
+    }
+
+    void canvas::paint_drawing(const std::shared_ptr<const drawing> &picture, const transform &placement) {
+        drawing moved = *picture;
+        moved.apply(placement);
+        draw(moved);
     }
 
     void canvas::paint_path(const path &shape, const sc::graphics::appearance &look) {

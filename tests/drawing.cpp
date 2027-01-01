@@ -10,6 +10,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <memory>
 #include <variant>
 
 namespace {
@@ -325,6 +326,99 @@ int main() {
         CHECK_EQ(read.size(), std::size_t{2});
         CHECK(near(std::get<sc::graphics::figure>(read.items()[0]).bounds(), 0, 10, 60, 40, 1e-9));
         CHECK(near(std::get<sc::graphics::figure>(read.items()[1]).bounds(), 0, 0, 60, 60, 1e-9));
+    }
+
+    SECTION("<use> of a <symbol>: its viewBox fitted into the use's width and height");
+    {
+        const auto picture = sc::graphics::drawing::from_svg(
+                R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><symbol id="s" viewBox="0 0 100 100">)svg"
+                R"svg(<circle cx="50" cy="50" r="40"/></symbol><use href="#s" x="10" y="10" width="50" height="80"/><use href="#s"/></svg>)svg");
+        CHECK_EQ(picture.size(), std::size_t{2});
+        CHECK(near(shape_at(picture, 0).bounds(), 15, 30, 40, 40, 1e-6)); // 0.5 a unit, centred in 50 x 80 at (10, 10)
+        CHECK(near(shape_at(picture, 1).bounds(), 60, 10, 80, 80, 1e-6)); // the viewport's 200 x 100
+    }
+
+    SECTION("<style> sheets: rules of simple selectors, by specificity and order");
+    {
+        const auto picture = sc::graphics::drawing::from_svg(
+                R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><style>/* a comment { } */)svg"
+                R"svg(.k{fill:none;stroke:#c00;stroke-width:3} rect { fill: blue } #special, .x.y { fill: #0a0 !important })svg"
+                R"svg(@media print { rect { fill: yellow } } g rect { fill: red } .late { fill: #123456 } .late { fill: #654321 }</style>)svg"
+                R"svg(<circle class="k" cx="50" cy="50" r="40"/>)svg"
+                R"svg(<rect width="10" height="10"/>)svg"
+                R"svg(<rect id="special" class="k" width="10" height="10"/>)svg"
+                R"svg(<rect class="y  x" width="10" height="10"/>)svg"
+                R"svg(<rect class="k" style="fill: #fff" width="10" height="10"/>)svg"
+                R"svg(<circle class="late" fill="#000" cx="5" cy="5" r="5"/></svg>)svg");
+        CHECK_EQ(picture.size(), std::size_t{6});
+        const auto &ring = shape_at(picture, 0);
+        CHECK(!ring.appearance.fill().visible());
+        CHECK(ring.appearance.stroke().colour() == sc::color::from_hex("#cc0000"));
+        CHECK_EQ(ring.appearance.stroke().width(), 3.0);
+        CHECK(shape_at(picture, 1).appearance.fill().colour() == sc::color::from_hex("#0000ff")); // by type; the @media and "g rect" rules aren't read
+        CHECK(shape_at(picture, 2).appearance.fill().colour() == sc::color::from_hex("#00aa00")); // the id beats the class
+        CHECK(shape_at(picture, 2).appearance.stroke().colour() == sc::color::from_hex("#cc0000"));
+        CHECK(shape_at(picture, 3).appearance.fill().colour() == sc::color::from_hex("#00aa00")); // both classes, in any order
+        CHECK(shape_at(picture, 4).appearance.fill().colour() == sc::color::from_hex("#ffffff")); // style="..." wins
+        CHECK(shape_at(picture, 5).appearance.fill().colour() == sc::color::from_hex("#654321")); // the later rule, over the attribute
+    }
+
+    SECTION("Insets: a shared drawing placed by reference");
+    {
+        auto badge = std::make_shared<sc::graphics::drawing>(sc::size{100, 50});
+        badge->add(sc::rect{0, 0, 100, 50}, sc::graphics::appearance::filled(sc::color{"steelblue"}));
+        badge->add(sc::graphics::text{"hi", {10, 30}, sc::graphics::font{"sans-serif", 12}}, sc::color::White);
+        const std::shared_ptr<const sc::graphics::drawing> shared = badge;
+
+        // Recorded by reference: one item for each use, all the same drawing.
+        sc::graphics::drawing page{{400, 400}};
+        page.draw(shared, sc::rect{0, 0, 200, 100});
+        page.draw(shared, sc::rect{0, 200, 100, 100}); // fitted: 100 x 50, centred
+        CHECK_EQ(page.size(), std::size_t{2});
+        const auto &first = std::get<sc::graphics::inset>(page.items().at(0));
+        const auto &second = std::get<sc::graphics::inset>(page.items().at(1));
+        CHECK(first.picture == shared);
+        CHECK(second.picture == shared);
+        CHECK(near(first.bounds(), 0, 0, 200, 100));
+        CHECK(near(second.bounds(), 0, 225, 100, 50));
+        CHECK(near(page.bounds(), 0, 0, 200, 275));
+        CHECK(!(first == second));
+
+        // Drawn on another canvas: the same items as a copy fitted there.
+        sc::graphics::drawing copied{{400, 400}};
+        copied.draw(*shared, sc::rect{0, 0, 200, 100});
+        copied.draw(*shared, sc::rect{0, 200, 100, 100});
+        struct expanding final : sc::graphics::drawing {
+            using drawing::drawing;
+            void paint_drawing(const std::shared_ptr<const sc::graphics::drawing> &picture, const sc::transform &placement) override {
+                canvas::paint_drawing(picture, placement);
+            }
+        } expanded{{400, 400}};
+        expanded.draw(page);
+        CHECK(static_cast<const sc::graphics::drawing &>(expanded) == copied);
+
+        // Moved as a whole: the placement changes, the drawing stays shared.
+        sc::graphics::drawing moved = page;
+        moved.apply(sc::transform::translate(10, 20));
+        const auto &shifted = std::get<sc::graphics::inset>(moved.items().at(0));
+        CHECK(shifted.picture == shared);
+        CHECK(near(shifted.bounds(), 10, 20, 200, 100));
+
+        // Clipped while recording, the clip kept in the page's coordinates.
+        sc::graphics::drawing clipped{{400, 400}};
+        clipped.push_clip(sc::to_path(sc::rect{0, 0, 50, 50}));
+        clipped.draw(shared, sc::rect{0, 0, 200, 100});
+        clipped.pop_clip();
+        CHECK(near(clipped.bounds(), 0, 0, 50, 50));
+
+        // As SVG: the inset's items in a group of its placement, read back as the copy's.
+        const auto back = sc::graphics::drawing::from_svg(page.to_svg());
+        CHECK_EQ(back.size(), std::size_t{4});
+        CHECK(near(std::get<sc::graphics::drawable>(back.items().at(2)).bounds(), 0, 225, 100, 50, 1e-6));
+        const auto &words = std::get<sc::graphics::label>(back.items().at(3));
+        CHECK_EQ(words.text.content, std::string{"hi"});
+        CHECK(std::abs(words.text.font.size - 12) < 1e-6);
+        CHECK(std::get<sc::graphics::drawable>(back.items().at(0)).appearance.fill().colour() == sc::color{"steelblue"});
     }
 
     SECTION("Files and mistakes");

@@ -18,6 +18,7 @@
 #include <sc/geometry/rounded_rect.h>
 #include <sc/geometry/transform.h>
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -93,6 +94,10 @@ namespace sc::graphics {
         ///     canvas.draw(sc::graphics::drawing::load_svg("logo.svg"), box);
         void draw(const drawing &picture, const rect &position);
 
+        /// The same for a shared drawing, drawn by reference (paint_drawing()): a PDF writes it once
+        /// however often it's drawn. Use it for a picture drawn many times, a logo or a background.
+        void draw(const std::shared_ptr<const drawing> &picture, const rect &position);
+
         /// A raster image stretched to fill position, as HTML places one (keep its size()'s aspect
         /// ratio to keep it undistorted); an empty position draws nothing.
         void draw(const bitmap &picture, const rect &position);
@@ -146,6 +151,11 @@ namespace sc::graphics {
         /// The image's unit square ((0, 0) its top-left corner, (1, 1) its bottom-right) through
         /// placement onto the canvas: any affine transform, so a drawing can turn or mirror it.
         virtual void paint_bitmap(const bitmap &picture, const transform &placement) = 0;
+
+        /// A shared drawing's items through placement (from its coordinates to the canvas's). By
+        /// default a copy of its items, transformed, is drawn (as drawing::apply() moves them); a
+        /// canvas that can keep one copy of it (a PDF's form XObject) draws it by reference.
+        virtual void paint_drawing(const std::shared_ptr<const drawing> &picture, const transform &placement);
 
         /// By default curves are cut into straight segments and each subpath filled as a polygon
         /// (separately whatever the fill rule: no holes), open ones stroked as lines.

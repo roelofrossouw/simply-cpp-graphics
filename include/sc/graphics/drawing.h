@@ -8,6 +8,7 @@
 #include <sc/geometry/transform.h>
 
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -56,7 +57,25 @@ namespace sc::graphics {
         bool operator==(const figure &) const = default;
     };
 
-    /// A picture as data: a page size and its items in order, drawables, labels and figures. Draw it on any
+    class drawing;
+
+    /// A drawing inside another by reference: its items through placement (from its own
+    /// coordinates to the outer drawing's), so many places can share one drawing without copying
+    /// it. sc::pdflite::writer writes a shared drawing into the file once and places it for each
+    /// inset; other canvases draw its items (canvas::paint_drawing()).
+    struct inset {
+        std::shared_ptr<const drawing> picture;
+        sc::transform placement;
+        std::optional<path> clip;
+
+        /// Where the drawing's frame lands, within the clip's bounds.
+        [[nodiscard]] rect bounds() const;
+
+        /// The same placement and clip of the same drawing, or of an equal one.
+        bool operator==(const inset &other) const;
+    };
+
+    /// A picture as data: a page size and its items in order, drawables, labels, figures and insets. Draw it on any
     /// canvas, transform or flip it as a whole, read or write it as SVG. It's a canvas too: drawing on
     /// it records what's drawn, to measure, flip or replay later.
     ///
@@ -68,7 +87,7 @@ namespace sc::graphics {
     ///     badge.save_svg("badge.svg");
     class drawing : public canvas {
     public:
-        using item = std::variant<drawable, label, figure>;
+        using item = std::variant<drawable, label, figure, inset>;
 
         /// Empty, with no page: its bounds() stand in for one.
         drawing() = default;
@@ -82,13 +101,15 @@ namespace sc::graphics {
         drawing &operator=(drawing &&) noexcept = default;
 
         /// Reads SVG: paths, basic shapes, text, groups, transforms, clip paths, <defs>/<use>, flat
-        /// colours and opacity, presentation attributes and style="...". Shapes keep their kind
-        /// where their transform allows; a mask is read as a clip of its shapes. The page is the
+        /// colours and opacity, presentation attributes, style="..." and <style> sheets (rules of
+        /// simple selectors: a type, .class and #id, by specificity; no combinators, pseudo-classes
+        /// or @media). Shapes keep their kind where their transform allows; a mask is read as a
+        /// clip of its shapes. The page is the
         /// width and height in pixels (units converted), the viewBox fitted into it; else the
         /// viewBox's size. Percentages in shapes, images, text and <use> are of the viewport (the
         /// viewBox, else the width and height; an inner <svg> has its own). Linear gradients are read (stops, units, gradientTransform, href), and
         /// images that are PNG or JPEG data: URIs (preserveAspectRatio too). Not read: radial
-        /// gradients (their middle colour is), patterns, markers, filters, stylesheets.
+        /// gradients (their middle colour is), patterns, markers, filters.
         /// Throws std::runtime_error when it isn't SVG.
         ///
         /// TODO: radial gradients, and masks by their luminance rather than as clips.
@@ -119,6 +140,9 @@ namespace sc::graphics {
         /// Adds a raster image stretched to fill position.
         void add(sc::graphics::bitmap picture, const rect &position, std::optional<path> clip = {});
 
+        /// Adds a shared drawing through placement, by reference (an inset).
+        void add(std::shared_ptr<const drawing> picture, const transform &placement, std::optional<path> clip = {});
+
         void add(item thing);
 
         [[nodiscard]] const std::vector<item> &items() const { return items_; }
@@ -133,7 +157,8 @@ namespace sc::graphics {
         [[nodiscard]] rect frame() const;
 
         /// Every shape, figure and clip through the transform, outlines and text sizes scaled with
-        /// it; a label moves to where its box lands, its glyphs not mirrored or turned. The page stays.
+        /// it; a label moves to where its box lands, its glyphs not mirrored or turned. An inset's
+        /// placement takes the transform on (its drawing, shared, stays). The page stays.
         drawing &apply(const transform &change);
 
         /// Mirrored about the middle of its page (of its bounds when it has none).
@@ -162,6 +187,9 @@ namespace sc::graphics {
         void paint_path(const path &shape, const sc::graphics::appearance &look) override;
 
         void paint_bitmap(const bitmap &picture, const transform &placement) override;
+
+        // Recorded as an inset: the drawing stays shared.
+        void paint_drawing(const std::shared_ptr<const drawing> &picture, const transform &placement) override;
 
         // By the font's measurements (font.h), as sc-pdflite and sc-mupdf measure.
         double measure_width(const text &sample) override;
