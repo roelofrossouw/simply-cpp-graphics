@@ -62,9 +62,11 @@ or stroke converts to an outline only, `{stroke, fill}` gives both, and
 alpha; 0 leaves a part out. A line takes a stroke, text a fill (black by
 default), with its baseline at `text.position`; `text_width()`,
 `text_x_height()` and `text_cap_height()` measure it. A fill can be an
-`sc::graphics::linear_gradient` (stops along a line; sc-image draws it, the PDF engines
-its middle colour for now). Dashes, caps and joins, radial gradients and
-patterns are planned in `paint.h`.
+`sc::graphics::linear_gradient` (stops along a line) or an `sc::graphics::radial_gradient`
+(between a focus circle and an end circle, placed by a transform, so it can be an ellipse);
+`fill::gradient()` holds either as an `sc::graphics::gradient`. sc-image and sc-pdflite draw
+them, sc-mupdf their middle colour for now. Dashes, caps and joins and patterns are planned
+in `paint.h`.
 
 ## Drawings and SVG
 
@@ -90,10 +92,10 @@ Reading SVG covers paths, basic shapes, text, groups, transforms, clip paths,
 their kind where their transform allows (a moved `<rect>` stays an `sc::rect`,
 a turned one becomes an `sc::rotated_rect`); a mask is read as a clip of its
 shapes; percentages (`width="100%"`) are of the viewport, the viewBox or else
-the width and height, as SVG has them; linear gradients are read with their
-stops, units and transform. Not
-read: radial gradients (their middle colour is), patterns, markers, filters
-and stylesheets. Writing gives each shape its own element, so a
+the width and height, as SVG has them; linear and radial gradients are read with their
+stops, units and transform (a radial one's focus and fr too); `<style>` sheets by type,
+class and id. Not read: spreadMethod (pad only), gradient strokes (their middle colour is),
+patterns, markers, filters. Writing gives each shape its own element, so a
 drawing reads back as it was (a group as its shapes).
 
 A drawing is a canvas too: drawing on it records the primitives (a rect as a

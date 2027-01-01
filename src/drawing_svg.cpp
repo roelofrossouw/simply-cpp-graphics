@@ -291,7 +291,7 @@ namespace sc::graphics {
         // The paint and placement in effect for an element: what it inherits, plus its own.
         struct context {
             std::optional<color> fill = color{0, 0, 0}; // a gradient's middle colour when there's one
-            std::optional<xml::element> fill_gradient; // a <linearGradient> the fill refers to
+            std::optional<xml::element> fill_gradient; // a <linearGradient> or <radialGradient> the fill refers to
             fill_rule rule = fill_rule::nonzero;
             std::optional<color> stroke;
             double stroke_width = 1;
@@ -499,9 +499,9 @@ namespace sc::graphics {
                 return std::nullopt;
             }
 
-            // A fill or stroke: a colour, none, or a gradient. A <linearGradient> comes back in gradient
-            // (when that's given), with its middle colour as the flat one; a radial gradient is that
-            // flat colour (TODO: radial gradients), a pattern its fallback colour, if any.
+            // A fill or stroke: a colour, none, or a gradient. A <linearGradient> or <radialGradient> comes
+            // back in gradient (when that's given), with its middle colour as the flat one; a pattern is
+            // its fallback colour, if any.
             std::optional<color> paint(const std::string &value, const std::optional<color> &inherited,
                                        std::optional<xml::element> *gradient = nullptr) const {
                 if (gradient) gradient->reset();
@@ -510,7 +510,7 @@ namespace sc::graphics {
                 if (value == "currentColor") return color{0, 0, 0};
                 if (value.starts_with("url(")) {
                     if (const auto *used = referenced(value); used && (used->is("linearGradient") || used->is("radialGradient"))) {
-                        if (gradient && used->is("linearGradient")) *gradient = *used;
+                        if (gradient) *gradient = *used;
                         return linear_gradient{{0, 0}, {1, 0}, stops_of(*used)}.colour_at(0.5);
                     }
                     const auto after = trimmed(value.substr(value.find(')') + 1));
@@ -601,10 +601,10 @@ namespace sc::graphics {
                 return {};
             }
 
-            // A <linearGradient> for a shape drawn so (in its own coordinates, placed by now.placed):
-            // in the shape's bounding box (objectBoundingBox, the default) or in user space, through
-            // gradientTransform. Nothing for a shape without an area to spread it over.
-            std::optional<linear_gradient> gradient_for(const xml::element &gradient, const shape &local, const context &now) const {
+            // A <linearGradient> or <radialGradient> for a shape drawn so (in its own coordinates, placed by
+            // now.placed): in the shape's bounding box (objectBoundingBox, the default) or in user space,
+            // through gradientTransform. Nothing for a shape without an area to spread it over.
+            std::optional<sc::graphics::gradient> gradient_for(const xml::element &gradient, const shape &local, const context &now) const {
                 const bool user_space = gradient_attribute(gradient, "gradientUnits") == "userSpaceOnUse";
                 const auto coordinate = [&](const char *name, const double fallback) {
                     const auto value = gradient_attribute(gradient, name);
@@ -624,6 +624,13 @@ namespace sc::graphics {
                 for (auto &stop: stops) stop.colour = with_opacity(stop.colour, opacity);
                 const transform whole = transform_list(gradient_attribute(gradient, "gradientTransform").value_or("")).then(frame).then(now.placed);
                 try {
+                    if (gradient.is("radialGradient")) {
+                        (void) whole.inverse(); // throws for a transform that squashes it flat
+                        // cx, cy and r default to 50%; the focus (fx, fy) to the centre, fr to 0.
+                        const point centre{coordinate("cx", 0.5), coordinate("cy", 0.5)};
+                        const point focus{coordinate("fx", centre.x()), coordinate("fy", centre.y())};
+                        return radial_gradient{centre, coordinate("r", 0.5), focus, coordinate("fr", 0), stops, whole};
+                    }
                     return linear_gradient{{coordinate("x1", 0), coordinate("y1", 0)}, {coordinate("x2", 1), coordinate("y2", 0)}, stops}.transformed(whole);
                 } catch (const std::domain_error &) { // a transform that squashes it flat
                     return std::nullopt;
@@ -973,8 +980,8 @@ namespace sc::graphics {
             if (found == clips.end()) found = clips.insert(clips.end(), *clip);
             return attribute("clip-path", "url(#clip" + std::to_string(found - clips.begin() + 1) + ")");
         };
-        std::vector<linear_gradient> gradients; // each written once, as gradient1, ...
-        const auto gradient_id = [&](const linear_gradient &gradient) {
+        std::vector<sc::graphics::gradient> gradients; // each written once, as gradient1, ...
+        const auto gradient_id = [&](const sc::graphics::gradient &gradient) {
             auto found = std::find(gradients.begin(), gradients.end(), gradient);
             if (found == gradients.end()) found = gradients.insert(gradients.end(), gradient);
             return "gradient" + std::to_string(found - gradients.begin() + 1);
@@ -1023,15 +1030,27 @@ namespace sc::graphics {
                 out += "    <clipPath id=\"clip" + std::to_string(i + 1) + "\"><path" + attribute("d", path_d(clips[i])) + "/></clipPath>\n";
             for (std::size_t i = 0; i < gradients.size(); ++i) {
                 const auto &gradient = gradients[i];
-                out += "    <linearGradient id=\"gradient" + std::to_string(i + 1) + "\"" + attribute("gradientUnits", "userSpaceOnUse") +
-                       attribute("x1", format(gradient.from().x())) + attribute("y1", format(gradient.from().y())) +
-                       attribute("x2", format(gradient.to().x())) + attribute("y2", format(gradient.to().y())) + ">";
+                const std::string kind = gradient.linear() ? "linearGradient" : "radialGradient";
+                out += "    <" + kind + " id=\"gradient" + std::to_string(i + 1) + "\"" + attribute("gradientUnits", "userSpaceOnUse");
+                if (const auto *line = gradient.linear()) {
+                    out += attribute("x1", format(line->from().x())) + attribute("y1", format(line->from().y())) + attribute("x2", format(line->to().x())) +
+                           attribute("y2", format(line->to().y()));
+                } else {
+                    const auto &round = *gradient.radial();
+                    out += attribute("cx", format(round.centre().x())) + attribute("cy", format(round.centre().y())) + attribute("r", format(round.radius()));
+                    if (round.focus() != round.centre()) out += attribute("fx", format(round.focus().x())) + attribute("fy", format(round.focus().y()));
+                    if (round.focus_radius() > 0) out += attribute("fr", format(round.focus_radius()));
+                    if (const auto &m = round.placement(); m != transform{})
+                        out += attribute("gradientTransform", "matrix(" + format(m.a()) + " " + format(m.b()) + " " + format(m.c()) + " " + format(m.d()) + " " +
+                                                                  format(m.e()) + " " + format(m.f()) + ")");
+                }
+                out += ">";
                 for (const auto &stop: gradient.stops()) {
                     out += "<stop" + attribute("offset", format(stop.offset)) + attribute("stop-color", stop.colour.to_hex());
                     if (stop.colour.alpha() < 1) out += attribute("stop-opacity", format(stop.colour.alpha()));
                     out += "/>";
                 }
-                out += "</linearGradient>\n";
+                out += "</" + kind + ">\n";
             }
             out += "  </defs>\n";
         }

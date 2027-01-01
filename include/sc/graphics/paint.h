@@ -5,6 +5,7 @@
 #include <sc/geometry/transform.h>
 
 #include <optional>
+#include <variant>
 #include <vector>
 
 namespace sc::graphics {
@@ -48,6 +49,14 @@ namespace sc::graphics {
         double width_ = 1;
     };
 
+    /// A gradient's colour at an offset: 0 at its start, 1 at its end.
+    struct gradient_stop {
+        double offset; // 0 to 1
+        sc::color colour;
+
+        bool operator==(const gradient_stop &) const = default;
+    };
+
     /// A colour changing along a line, from (offset 0) to (offset 1), in the canvas's coordinates;
     /// along any line across it the colour is the same, and past the ends the end colours carry on.
     ///
@@ -55,12 +64,7 @@ namespace sc::graphics {
     ///     canvas.draw(bubble, sc::graphics::appearance::filled(green));
     class linear_gradient {
     public:
-        struct stop {
-            double offset; // 0 to 1
-            sc::color colour;
-
-            bool operator==(const stop &) const = default;
-        };
+        using stop = gradient_stop;
 
         /// The stops in order of offset (each kept within 0 to 1); none is black.
         linear_gradient(point from, point to, std::vector<stop> stops);
@@ -86,14 +90,95 @@ namespace sc::graphics {
         std::vector<stop> stops_;
     };
 
-    /// How a shape's inside is painted: a colour or a linear gradient, and a fill rule. None
-    /// (transparent) by default.
+    /// A colour changing between two circles, as SVG's radialGradient and PDF's radial shading have
+    /// it: offset 0 on the focus circle, 1 on the end circle, and in between on the circles between
+    /// them (centres and radii straight across). Inside the focus circle the first colour carries on,
+    /// outside the end circle the last. The circles are in the gradient's own space, which placement
+    /// maps onto the canvas: a scale there makes them ellipses (CSS's radial-gradient(), an SVG
+    /// gradient on an object's bounding box).
+    ///
+    ///     sc::graphics::radial_gradient glow{{50, 50}, 50, {{0, sc::color::White}, {1, sc::color{"#036"}}}};
+    ///     canvas.draw(disk, sc::graphics::appearance::filled(glow));
+    class radial_gradient {
+    public:
+        using stop = gradient_stop;
+
+        /// Circles around one centre: from the centre itself (offset 0) to radius (offset 1).
+        radial_gradient(point centre, double radius, std::vector<stop> stops, const transform &placement = {});
+
+        /// From the focus circle (focus, focus_radius) to the end circle (centre, radius). Radii below
+        /// 0 count as 0; stops as for linear_gradient.
+        radial_gradient(point centre, double radius, point focus, double focus_radius, std::vector<stop> stops, const transform &placement = {});
+
+        [[nodiscard]] point centre() const { return centre_; }
+        [[nodiscard]] double radius() const { return radius_; }
+        [[nodiscard]] point focus() const { return focus_; }
+        [[nodiscard]] double focus_radius() const { return focus_radius_; }
+        [[nodiscard]] const std::vector<stop> &stops() const { return stops_; }
+        [[nodiscard]] const transform &placement() const { return placement_; }
+
+        /// Where at is between the circles: the largest offset whose circle (radius 0 or more) passes
+        /// through it; nothing where none does (outside both circles, when the focus circle isn't
+        /// inside the end one).
+        [[nodiscard]] std::optional<double> offset_of(const point &at) const;
+
+        /// As for linear_gradient.
+        [[nodiscard]] sc::color colour_at(double offset) const;
+
+        /// Through a transform, any: the placement followed by change.
+        [[nodiscard]] radial_gradient transformed(const transform &change) const;
+
+        bool operator==(const radial_gradient &) const = default;
+
+    private:
+        point centre_;
+        double radius_;
+        point focus_;
+        double focus_radius_;
+        std::vector<stop> stops_;
+        transform placement_;
+    };
+
+    /// A linear or a radial gradient, as a fill paints one.
+    class gradient {
+    public:
+        gradient(const linear_gradient &linear) : kind_(linear) {
+        }
+
+        gradient(const radial_gradient &radial) : kind_(radial) {
+        }
+
+        /// Which it is: the one of these that isn't null.
+        [[nodiscard]] const linear_gradient *linear() const { return std::get_if<linear_gradient>(&kind_); }
+        [[nodiscard]] const radial_gradient *radial() const { return std::get_if<radial_gradient>(&kind_); }
+
+        [[nodiscard]] const std::vector<gradient_stop> &stops() const;
+
+        /// The colour painted at a point; nothing where a radial gradient paints nothing.
+        [[nodiscard]] std::optional<sc::color> colour_at(const point &at) const;
+
+        /// The colour at an offset, between the stops.
+        [[nodiscard]] sc::color colour_at(double offset) const;
+
+        [[nodiscard]] gradient transformed(const transform &change) const;
+
+        /// Whether any stop is seen: not all transparent.
+        [[nodiscard]] bool visible() const;
+
+        bool operator==(const gradient &) const = default;
+
+    private:
+        std::variant<linear_gradient, radial_gradient> kind_;
+    };
+
+    /// How a shape's inside is painted: a colour or a gradient (linear or radial), and a fill rule.
+    /// None (transparent) by default.
     ///
     ///     canvas.draw(ring, sc::graphics::appearance::filled(sc::graphics::fill{sc::color::Blue, sc::graphics::fill_rule::even_odd}));
     ///
-    /// sc-image draws gradients; sc-pdflite and sc-mupdf fill with the gradient's middle colour for now.
-    /// Planned: radial gradients, patterns and images (an engine that can't do one fills with the
-    /// nearest flat colour).
+    /// sc-image and sc-pdflite draw gradients; sc-mupdf fills with the gradient's middle colour for
+    /// now. Planned: patterns and images (an engine that can't do one fills with the nearest flat
+    /// colour).
     class fill {
     public:
         /// None: transparent.
@@ -104,8 +189,14 @@ namespace sc::graphics {
         }
 
         /// So does a gradient. Its middle colour stands in on a canvas that can't draw gradients.
-        fill(const linear_gradient &gradient, const fill_rule rule = fill_rule::nonzero)
-            : colour_(gradient.colour_at(0.5)), rule_(rule), gradient_(gradient) {
+        fill(const sc::graphics::gradient &paint, const fill_rule rule = fill_rule::nonzero)
+            : colour_(paint.colour_at(0.5)), rule_(rule), gradient_(paint) {
+        }
+
+        fill(const linear_gradient &paint, const fill_rule rule = fill_rule::nonzero) : fill(sc::graphics::gradient{paint}, rule) {
+        }
+
+        fill(const radial_gradient &paint, const fill_rule rule = fill_rule::nonzero) : fill(sc::graphics::gradient{paint}, rule) {
         }
 
         static fill none() { return {}; }
@@ -115,21 +206,16 @@ namespace sc::graphics {
         /// For paths; a canvas that flattens paths into separate polygons ignores it.
         [[nodiscard]] fill_rule rule() const { return rule_; }
 
-        [[nodiscard]] const std::optional<linear_gradient> &gradient() const { return gradient_; }
+        [[nodiscard]] const std::optional<sc::graphics::gradient> &gradient() const { return gradient_; }
 
-        [[nodiscard]] bool visible() const {
-            if (!gradient_) return colour_.alpha() > 0;
-            for (const auto &stop: gradient_->stops())
-                if (stop.colour.alpha() > 0) return true;
-            return false;
-        }
+        [[nodiscard]] bool visible() const { return gradient_ ? gradient_->visible() : colour_.alpha() > 0; }
 
         bool operator==(const fill &) const = default;
 
     private:
         sc::color colour_{0, 0, 0, 0};
         fill_rule rule_ = fill_rule::nonzero;
-        std::optional<linear_gradient> gradient_;
+        std::optional<sc::graphics::gradient> gradient_;
     };
 
     /// How a shape looks: a stroke for its outline (black, 1 wide) and a fill for its inside (none).

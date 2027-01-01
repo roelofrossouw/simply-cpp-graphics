@@ -166,22 +166,22 @@ int main() {
         const auto &box = shape_at(picture, 0).appearance.fill().gradient();
         CHECK(box.has_value());
         if (box) { // across the rect, left to right
-            CHECK_NEAR(box->offset_of({100, 25}), 0.0, 1e-9);
-            CHECK_NEAR(box->offset_of({200, 0}), 1.0, 1e-9);
+            CHECK_NEAR(box->linear()->offset_of({100, 25}), 0.0, 1e-9);
+            CHECK_NEAR(box->linear()->offset_of({200, 0}), 1.0, 1e-9);
             CHECK(box->colour_at(0) == sc::color::Red);
         }
         const auto &down = shape_at(picture, 1).appearance.fill().gradient();
         CHECK(down.has_value());
         if (down) { // the stops from #g, top to bottom of its rect
             CHECK_EQ(down->stops().size(), std::size_t{2});
-            CHECK_NEAR(down->offset_of({30, 50}), 0.0, 1e-9);
-            CHECK_NEAR(down->offset_of({70, 100}), 1.0, 1e-9);
+            CHECK_NEAR(down->linear()->offset_of({30, 50}), 0.0, 1e-9);
+            CHECK_NEAR(down->linear()->offset_of({70, 100}), 1.0, 1e-9);
         }
         const auto &user = shape_at(picture, 2).appearance.fill().gradient();
         CHECK(user.has_value());
         if (user) { // (0..1, 0) through matrix(0 -50 50 0 0 100): from y = 100 up to y = 50
-            CHECK_NEAR(user->offset_of({10, 100}), 0.0, 1e-9);
-            CHECK_NEAR(user->offset_of({40, 50}), 1.0, 1e-9);
+            CHECK_NEAR(user->linear()->offset_of({10, 100}), 0.0, 1e-9);
+            CHECK_NEAR(user->linear()->offset_of({40, 50}), 1.0, 1e-9);
             CHECK_NEAR(user->stops().front().colour.alpha(), 0.5, 1e-12); // fill-opacity on its stops
         }
 
@@ -190,15 +190,49 @@ int main() {
         for (std::size_t i = 0; i < 3; ++i) {
             const auto &a = shape_at(picture, i).appearance.fill().gradient(), &b = shape_at(back, i).appearance.fill().gradient();
             CHECK(b.has_value());
-            if (a && b) for (const sc::point p: {sc::point{0, 0}, sc::point{150, 75}}) CHECK_NEAR(b->offset_of(p), a->offset_of(p), 1e-6);
+            if (a && b) for (const sc::point p: {sc::point{0, 0}, sc::point{150, 75}}) CHECK_NEAR(b->linear()->offset_of(p), a->linear()->offset_of(p), 1e-6);
         }
 
         // Flipped with the drawing: the colours stay on their parts of the shape.
         auto flipped = picture;
         flipped.flip_horizontal();
         const auto &mirrored = shape_at(flipped, 0).appearance.fill().gradient();
-        if (mirrored) CHECK_NEAR(mirrored->offset_of({100, 25}), 0.0, 1e-9); // the rect is now at 0..100, red at its right
-        if (mirrored) CHECK_NEAR(mirrored->offset_of({0, 25}), 1.0, 1e-9);
+        if (mirrored) CHECK_NEAR(mirrored->linear()->offset_of({100, 25}), 0.0, 1e-9); // the rect is now at 0..100, red at its right
+        if (mirrored) CHECK_NEAR(mirrored->linear()->offset_of({0, 25}), 1.0, 1e-9);
+    }
+
+    SECTION("Radial gradients from SVG: on the bounding box (an ellipse there), in user space, a focus");
+    {
+        const auto picture = sc::graphics::drawing::from_svg(
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><defs>)svg"
+            R"svg(<radialGradient id="r"><stop offset="0" stop-color="white"/><stop offset="1" stop-color="#003366"/></radialGradient>)svg"
+            R"svg(<radialGradient id="u" href="#r" gradientUnits="userSpaceOnUse" cx="250" cy="50" r="40" fx="230" fy="50"/></defs>)svg"
+            R"svg(<rect width="200" height="100" fill="url(#r)"/><circle cx="250" cy="50" r="40" fill="url(#u)"/></svg>)svg");
+        CHECK_EQ(picture.size(), std::size_t{2});
+        const auto &box = shape_at(picture, 0).appearance.fill().gradient();
+        CHECK(box && box->radial());
+        if (box && box->radial()) { // centred in the 200 by 100 box, reaching its edges: an ellipse
+            CHECK_NEAR(box->radial()->offset_of({100, 50}).value_or(-1), 0.0, 1e-9);
+            CHECK_NEAR(box->radial()->offset_of({200, 50}).value_or(-1), 1.0, 1e-9);
+            CHECK_NEAR(box->radial()->offset_of({100, 100}).value_or(-1), 1.0, 1e-9);
+            CHECK(box->colour_at(sc::point{100, 50}) == sc::color::White);
+        }
+        const auto &user = shape_at(picture, 1).appearance.fill().gradient();
+        CHECK(user && user->radial());
+        if (user && user->radial()) { // the stops from #r, the focus 20 left of the centre
+            CHECK_EQ(user->stops().size(), std::size_t{2});
+            CHECK_NEAR(user->radial()->offset_of({230, 50}).value_or(-1), 0.0, 1e-9);
+            CHECK_NEAR(user->radial()->offset_of({290, 50}).value_or(-1), 1.0, 1e-9);
+        }
+
+        // Written back and read again: the same gradients.
+        const auto back = sc::graphics::drawing::from_svg(picture.to_svg());
+        for (std::size_t i = 0; i < 2; ++i) {
+            const auto &a = shape_at(picture, i).appearance.fill().gradient(), &b = shape_at(back, i).appearance.fill().gradient();
+            CHECK(b && b->radial());
+            if (a && b && b->radial())
+                for (const sc::point p: {sc::point{120, 60}, sc::point{240, 40}}) CHECK_NEAR(b->radial()->offset_of(p).value_or(-1), a->radial()->offset_of(p).value_or(-1), 1e-6);
+        }
     }
 
     SECTION("Text: a label with its font and fill");

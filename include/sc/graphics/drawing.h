@@ -107,12 +107,12 @@ namespace sc::graphics {
         /// clip of its shapes. The page is the
         /// width and height in pixels (units converted), the viewBox fitted into it; else the
         /// viewBox's size. Percentages in shapes, images, text and <use> are of the viewport (the
-        /// viewBox, else the width and height; an inner <svg> has its own). Linear gradients are read (stops, units, gradientTransform, href), and
-        /// images that are PNG or JPEG data: URIs (preserveAspectRatio too). Not read: radial
-        /// gradients (their middle colour is), patterns, markers, filters.
+        /// viewBox, else the width and height; an inner <svg> has its own). Linear and radial gradients are read (stops, units, gradientTransform,
+        /// href; a radial one's focus and fr), and images that are PNG or JPEG data: URIs (preserveAspectRatio
+        /// too). Not read: spreadMethod (pad only), gradient strokes (their middle colour is), patterns, markers, filters.
         /// Throws std::runtime_error when it isn't SVG.
         ///
-        /// TODO: radial gradients, and masks by their luminance rather than as clips.
+        /// TODO: masks by their luminance rather than as clips.
         [[nodiscard]] static drawing from_svg(std::string_view svg);
 
         /// Reads an SVG file; throws std::runtime_error when it can't be read or isn't SVG.

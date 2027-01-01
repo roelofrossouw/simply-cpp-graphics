@@ -110,5 +110,40 @@ int main() {
         CHECK(!(sc::graphics::fill{sc::graphics::linear_gradient{{0, 0}, {1, 0}, {{0, sc::color::Transparent}}}}).visible());
     }
 
+    SECTION("A radial gradient: offsets between its circles, through its placement");
+    {
+        const sc::graphics::radial_gradient round{{50, 50}, 40, {{0, sc::color::White}, {1, sc::color::Blue}}};
+        CHECK_NEAR(round.offset_of({50, 50}).value_or(-1), 0.0, 1e-9); // the centre
+        CHECK_NEAR(round.offset_of({70, 50}).value_or(-1), 0.5, 1e-9);
+        CHECK_NEAR(round.offset_of({50, 10}).value_or(-1), 1.0, 1e-9);
+        CHECK_NEAR(round.offset_of({150, 50}).value_or(-1), 2.5, 1e-9); // past the end circle: the last colour
+        const sc::graphics::fill filled = round;
+        CHECK(filled.gradient() && filled.gradient()->radial());
+        CHECK(filled.gradient()->colour_at(sc::point{150, 50}) == sc::color::Blue);
+        CHECK(filled.gradient()->colour_at(sc::point{50, 50}) == sc::color::White);
+
+        // A focus off the centre: 0 there, 1 on the end circle either side.
+        const sc::graphics::radial_gradient lit{{0, 0}, 10, {5, 0}, 0, {{0, sc::color::White}, {1, sc::color::Black}}};
+        CHECK_NEAR(lit.offset_of({5, 0}).value_or(-1), 0.0, 1e-9);
+        CHECK_NEAR(lit.offset_of({10, 0}).value_or(-1), 1.0, 1e-9);
+        CHECK_NEAR(lit.offset_of({-10, 0}).value_or(-1), 1.0, 1e-9);
+        CHECK_NEAR(lit.offset_of({0, 0}).value_or(-1), 1.0 / 3, 1e-9); // on the circle at 1/3: centre 5 - 5t, radius 10t
+
+        // Two circles apart (a cone): a point on two of its circles takes the later one (as PDF's
+        // shadings do), and there's nothing outside the cone. (50, 15) is on the circle at 0.5
+        // (centre 50, radius 15) and on the one at 10500 / 19800.
+        const sc::graphics::radial_gradient cone{{100, 0}, 20, {0, 0}, 10, {{0, sc::color::Red}, {1, sc::color::Green}}};
+        CHECK_NEAR(cone.offset_of({50, 15}).value_or(-1), 10500.0 / 19800, 1e-9);
+        CHECK(!cone.offset_of({0, 50}).has_value());
+
+        // Placed as an ellipse, 2 wide for 1 high, then moved.
+        const auto oval = sc::graphics::radial_gradient{{0, 0}, 1, {{0, sc::color::White}, {1, sc::color::Black}}}
+                              .transformed(sc::transform::scale(20, 10).then(sc::transform::translate(100, 100)));
+        CHECK_NEAR(oval.offset_of({120, 100}).value_or(-1), 1.0, 1e-9);
+        CHECK_NEAR(oval.offset_of({100, 105}).value_or(-1), 0.5, 1e-9);
+        CHECK(sc::graphics::gradient{oval}.transformed(sc::transform{}) == sc::graphics::gradient{oval});
+        CHECK(!(sc::graphics::fill{sc::graphics::radial_gradient{{0, 0}, 1, {{0, sc::color::Transparent}}}}).visible());
+    }
+
     TEST_SUMMARY();
 }
