@@ -13,6 +13,7 @@
 #include <iomanip>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <numbers>
 #include <sstream>
 #include <stdexcept>
@@ -824,14 +825,37 @@ namespace sc::graphics {
                     if (!now.fill) return;
                     auto content = text_of(node);
                     if (content.empty()) return;
-                    font lettering = now.lettering;
-                    lettering.size *= now.placed.scale_factor();
-                    text sample{std::move(content), now.placed.apply(point{coordinate(node["x"], axis::x), coordinate(node["y"], axis::y)}), lettering};
-                    if (now.anchor == "middle" || now.anchor == "end") {
-                        const double width = label{sample}.bounds().width();
-                        sample.position.x(sample.position.x() - (now.anchor == "middle" ? width / 2 : width));
+                    const sc::graphics::fill paint{with_opacity(*now.fill, now.fill_opacity * now.opacity)};
+                    const auto &m = now.placed;
+                    const point at{coordinate(node["x"], axis::x), coordinate(node["y"], axis::y)};
+                    const auto anchored = [&](text &sample) {
+                        if (now.anchor == "middle" || now.anchor == "end") {
+                            const double width = label{sample}.bounds().width();
+                            sample.position.x(sample.position.x() - (now.anchor == "middle" ? width / 2 : width));
+                        }
+                    };
+                    constexpr double close = 1e-9;
+                    if (std::abs(m.b()) < close && std::abs(m.c()) < close && m.a() > 0 && std::abs(m.a() - m.d()) < close * std::max(1.0, m.a())) {
+                        // Upright, evenly scaled: the text where it lands, its size scaled.
+                        font lettering = now.lettering;
+                        lettering.size *= m.scale_factor();
+                        text sample{std::move(content), m.apply(at), lettering};
+                        anchored(sample);
+                        into_.add(std::move(sample), paint, now.clip);
+                        return;
                     }
-                    into_.add(std::move(sample), sc::graphics::fill{with_opacity(*now.fill, now.fill_opacity * now.opacity)}, now.clip);
+                    // Turned, skewed, mirrored or stretched: the text as written, in a drawing of its
+                    // own placed through the transform (in a PDF a form, its glyphs turned with it).
+                    // Its page holds it with room around, for what bounds() may not (overhang).
+                    text sample{std::move(content), at, now.lettering};
+                    anchored(sample);
+                    const rect box = label{sample}.bounds();
+                    const double room = 0.5 * now.lettering.size + 2;
+                    sample.position = point{sample.position.x() - box.left() + room, sample.position.y() - box.top() + room};
+                    auto own = std::make_shared<drawing>();
+                    own->page({box.width() + 2 * room, box.height() + 2 * room});
+                    own->add(std::move(sample), paint);
+                    into_.add(std::shared_ptr<const drawing>{std::move(own)}, transform::translate(box.left() - room, box.top() - room).then(m), now.clip);
                     return;
                 }
                 if (name == "image") {

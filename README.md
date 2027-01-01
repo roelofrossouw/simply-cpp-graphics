@@ -94,7 +94,9 @@ a turned one becomes an `sc::rotated_rect`); a mask is read as a clip of its
 shapes; percentages (`width="100%"`) are of the viewport, the viewBox or else
 the width and height, as SVG has them; linear and radial gradients are read with their
 stops, units and transform (a radial one's focus and fr too); `<style>` sheets by type,
-class and id. Not read: spreadMethod (pad only), gradient strokes (their middle colour is),
+class and id. Text under a turned, skewed, mirrored or stretched transform is kept as
+written in a drawing of its own, an inset placed through the transform: sc-pdflite writes it as
+a form, its glyphs turned (canvases that expand insets move and size text but don't turn it). Not read: spreadMethod (pad only), gradient strokes (their middle colour is),
 patterns, markers, filters. Writing gives each shape its own element, so a
 drawing reads back as it was (a group as its shapes).
 

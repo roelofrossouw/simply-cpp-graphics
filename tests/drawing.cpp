@@ -6,6 +6,7 @@
 #include "sc_test.h"
 
 #include <cmath>
+#include <numbers>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -255,6 +256,65 @@ int main() {
         const auto &twice = std::get<sc::graphics::label>(picture.items().at(1));
         CHECK_EQ(twice.text.font.size, 20.0); // scaled with its group
         CHECK(twice.text.position == (sc::point{10, 60}));
+    }
+
+    SECTION("Turned text: a drawing of its own placed through the transform, its glyphs turned");
+    {
+        const auto picture = sc::graphics::drawing::from_svg(
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">)svg"
+            R"svg(<text x="10" y="40" font-size="20" fill="navy" transform="rotate(90 10 40)">Made up</text>)svg"
+            R"svg(<g transform="scale(-1, 1) translate(-200, 0)"><text x="20" y="100">Mirrored</text></g>)svg"
+            R"svg(<text x="100" y="150" text-anchor="middle" transform="skewX(-20)">Skewed</text>)svg"
+            R"svg(<text x="5" y="190" transform="translate(3, 0) scale(1.5)">Upright</text></svg>)svg");
+        CHECK_EQ(picture.size(), std::size_t{4});
+        const auto placed = [&](const std::size_t at) { return std::get_if<sc::graphics::inset>(&picture.items().at(at)); };
+        const auto *turned = placed(0);
+        CHECK(turned != nullptr);
+        if (turned) {
+            CHECK_EQ(turned->picture->size(), std::size_t{1});
+            const auto &words = std::get<sc::graphics::label>(turned->picture->items().at(0));
+            CHECK_EQ(words.text.content, std::string{"Made up"});
+            CHECK_EQ(words.text.font.size, 20.0); // as written: the placement turns it
+            CHECK(words.fill.colour() == sc::color{"navy"});
+            // Its baseline starts where the SVG puts it and runs down the page.
+            const auto start = turned->placement.apply(words.text.position);
+            const auto along = turned->placement.apply(sc::point{words.text.position.x() + 1, words.text.position.y()});
+            CHECK_NEAR(start.x(), 10.0, 1e-9);
+            CHECK_NEAR(start.y(), 40.0, 1e-9);
+            CHECK_NEAR(along.x() - start.x(), 0.0, 1e-9);
+            CHECK_NEAR(along.y() - start.y(), 1.0, 1e-9);
+            // Its whole box inside its page: nothing cut off.
+            const auto box = words.bounds();
+            CHECK(box.left() > 0 && box.top() > 0 && box.right() < turned->picture->page().width() && box.bottom() < turned->picture->page().height());
+        }
+        const auto *mirrored = placed(1);
+        CHECK(mirrored != nullptr);
+        if (mirrored) {
+            const auto &words = std::get<sc::graphics::label>(mirrored->picture->items().at(0));
+            const auto start = mirrored->placement.apply(words.text.position);
+            CHECK_NEAR(start.x(), 180.0, 1e-9);
+            CHECK_NEAR(start.y(), 100.0, 1e-9);
+            CHECK_LT(mirrored->placement.a(), 0.0);
+        }
+        const auto *skewed = placed(2);
+        CHECK(skewed != nullptr);
+        if (skewed) {
+            // Anchored in its own coordinates: its middle at x = 100 before the skew.
+            const auto &words = std::get<sc::graphics::label>(skewed->picture->items().at(0));
+            const auto box = words.bounds();
+            const auto middle = skewed->placement.apply(sc::point{(box.left() + box.right()) / 2, words.text.position.y()});
+            CHECK_NEAR(middle.x(), 100.0 - 150.0 * std::tan(20 * std::numbers::pi / 180), 1e-6);
+        }
+        // Upright and evenly scaled text stays a label where it lands, its size scaled.
+        const auto *upright = std::get_if<sc::graphics::label>(&picture.items().at(3));
+        CHECK(upright != nullptr);
+        if (upright) {
+            CHECK_EQ(upright->text.font.size, 24.0);
+            CHECK(upright->text.position == (sc::point{10.5, 285}));
+        }
+        // Written as SVG and read back, it stays turned.
+        const auto back = sc::graphics::drawing::from_svg(picture.to_svg());
+        CHECK(std::holds_alternative<sc::graphics::inset>(back.items().at(0)));
     }
 
     SECTION("Writing SVG and reading it back");
